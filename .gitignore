@@ -99,3 +99,9 @@ ENV/
 
 # mypy
 .mypy_cache/
+
+data/03001627*
+models_*/
+results_*/
+summary_*/
+resources/

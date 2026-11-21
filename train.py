@@ -1,5 +1,5 @@
 import numpy as np
-import scipy.misc,scipy.io
+import imageio, scipy.io
 import time,os,sys
 import threading
 import util
@@ -8,7 +8,8 @@ print(util.toYellow("======================================================="))
 print(util.toYellow("train.py (train with joint 2D optimization with novel viewpoints)"))
 print(util.toYellow("======================================================="))
 
-import tensorflow as tf
+import tensorflow.compat.v1 as tf
+tf.disable_v2_behavior()
 import data,graph,transform
 import options
 
@@ -20,6 +21,7 @@ util.mkdir("models_{0}".format(opt.group))
 
 print(util.toMagenta("building graph..."))
 tf.reset_default_graph()
+if opt.seed is not None: tf.set_random_seed(opt.seed)
 # build graph
 with tf.device("/gpu:0"):
 	# ------ define input data ------
@@ -35,9 +37,9 @@ with tf.device("/gpu:0"):
 			  graph.decoder_resnet if opt.arch=="resnet" else None
 	latent = encoder(opt,inputImage)
 	XYZ,maskLogit = decoder(opt,latent) # [B,H,W,3V],[B,H,W,V]
-	mask = tf.to_float(maskLogit>0)
+	mask = tf.cast(maskLogit>0, tf.float32)
 	# ------ build transformer ------
-	fuseTrans = tf.nn.l2_normalize(opt.fuseTrans,dim=1)
+	fuseTrans = tf.nn.l2_normalize(opt.fuseTrans,axis=1)
 	XYZid,ML = transform.fuse3D(opt,XYZ,maskLogit,fuseTrans) # [B,1,VHW]
 	newDepth,newMaskLogit,collision = transform.render2D(opt,XYZid,ML,renderTrans) # [B,N,H,W,1]
 	# ------ define loss ------
@@ -49,7 +51,7 @@ with tf.device("/gpu:0"):
 	optim = tf.train.AdamOptimizer(learning_rate=lr_PH).minimize(loss)
 	# ------ generate summaries ------
 	summaryImage = [util.imageSummary(opt,"image_RGB",inputImage,opt.inH,opt.inW),
-					util.imageSummary(opt,"image_depth/pred",((1-newDepth)*tf.to_float(tf.equal(collision,1)))[:,0,:,:,0:1],opt.H,opt.W),
+					util.imageSummary(opt,"image_depth/pred",((1-newDepth)*tf.cast(tf.equal(collision,1), tf.float32))[:,0,:,:,0:1],opt.H,opt.W),
 					util.imageSummary(opt,"image_depth/GT",(1-depthGT)[:,0,:,:,0:1],opt.H,opt.W),
 					util.imageSummary(opt,"image_mask/new",tf.sigmoid(newMaskLogit[:,0,:,:,0:1]),opt.H,opt.W),
 					util.imageSummary(opt,"image_mask",tf.sigmoid(maskLogit[:,:,:,0:1]),opt.outH,opt.outW),

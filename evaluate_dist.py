@@ -1,5 +1,5 @@
 import numpy as np
-import scipy.misc,scipy.io
+import scipy.io
 import time,os,sys
 import threading
 import util
@@ -8,7 +8,8 @@ print(util.toYellow("======================================================="))
 print(util.toYellow("evaluate_dist.py (evaluate average distance of generated point cloud)"))
 print(util.toYellow("======================================================="))
 
-import tensorflow as tf
+import tensorflow.compat.v1 as tf
+tf.disable_v2_behavior()
 import data
 import options
 

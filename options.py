@@ -20,6 +20,7 @@ def set(training):
 	parser.add_argument("--upscale",	type=int,	default=5,			help="upscaling factor for rendering")
 	parser.add_argument("--novelN",		type=int,	default=5,			help="number of novel views simultaneously")
 	parser.add_argument("--arch",					default=None)
+	parser.add_argument("--seed",		type=int,	default=None,		help="random seed for weights and data order (default: unseeded)")
 	if training: # training
 		parser.add_argument("--batchSize",	type=int,	default=20,			help="batch size for training")
 		parser.add_argument("--chunkSize",	type=int,	default=100,		help="data chunk size to load")
@@ -54,7 +55,7 @@ def set(training):
 							   [0,-opt.outH,0,opt.outH/2],
 							   [0,0,-1,0],
 							   [0,0, 0,1]],dtype=np.float32)
-	opt.fuseTrans = np.load("trans_fuse{0}.npy".format(opt.outViewN))
+	opt.fuseTrans = np.load("data/trans_fuse{0}.npy".format(opt.outViewN))
 
 	print("({0}) {1}".format(
 		util.toGreen("{0}".format(opt.group)),

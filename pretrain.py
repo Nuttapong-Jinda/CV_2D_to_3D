@@ -1,5 +1,5 @@
 import numpy as np
-import scipy.misc,scipy.io
+import scipy.io
 import time,os,sys
 import threading
 import util
@@ -8,7 +8,8 @@ print(util.toYellow("======================================================="))
 print(util.toYellow("pretrain.py (pretrain structure generator with fixed viewpoints)"))
 print(util.toYellow("======================================================="))
 
-import tensorflow as tf
+import tensorflow.compat.v1 as tf
+tf.disable_v2_behavior()
 import data,graph
 import options
 
@@ -20,6 +21,7 @@ util.mkdir("models_{0}".format(opt.group))
 
 print(util.toMagenta("building graph..."))
 tf.reset_default_graph()
+if opt.seed is not None: tf.set_random_seed(opt.seed)
 # build graph
 with tf.device("/gpu:0"):
 	# ------ define input data ------

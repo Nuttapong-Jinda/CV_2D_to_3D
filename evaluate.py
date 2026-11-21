@@ -1,5 +1,5 @@
 import numpy as np
-import scipy.misc,scipy.io
+import scipy.io
 import time,os,sys
 import threading
 import util
@@ -8,7 +8,8 @@ print(util.toYellow("======================================================="))
 print(util.toYellow("evaluate.py (evaluate/generate point cloud)"))
 print(util.toYellow("======================================================="))
 
-import tensorflow as tf
+import tensorflow.compat.v1 as tf
+tf.disable_v2_behavior()
 import data,graph,transform
 import options
 
@@ -74,7 +75,7 @@ with tf.Session(config=tfConfig) as sess:
 		for i in range(testN):
 			m = idx[i]
 			CAD = dataloader.CADs[m]
-			points24 = np.zeros([opt.inputViewN,1],dtype=np.object)
+			points24 = np.zeros([opt.inputViewN,1],dtype=object)
 			# make test batch
 			batch = { inputImage: dataChunk["image_in"][i] }
 			# evaluate network

@@ -18,20 +18,25 @@ class Loader():
 				id = line.strip().split("/")[1]
 				self.CADs.append(id)
 		self.CADs.sort()
+		# one RNG per thread (loader thread / training loop), so a seed gives the same data order every run;
+		# fromIt is part of the seed so a resumed run doesn't replay the first chunks
+		seed = None if opt.seed is None else [opt.seed,getattr(opt,"fromIt",0)]
+		self.chunkRng = np.random.RandomState(None if seed is None else seed+[0])
+		self.batchRng = np.random.RandomState(None if seed is None else seed+[1])
 	def loadChunk(self,opt,loadRange=None):
 		data = {}
 		if loadRange is not None: idx = np.arange(loadRange[0],loadRange[1])
-		else: idx = np.random.permutation(len(self.CADs))[:opt.chunkSize]
+		else: idx = self.chunkRng.permutation(len(self.CADs))[:opt.chunkSize]
 		chunkSize = len(idx)
 		# preallocate memory
 		data["image_in"] = np.ones([chunkSize,24,opt.inH,opt.inW,3],dtype=np.float32)
 		if self.loadNovel:
 			data["depth"] = np.ones([chunkSize,opt.sampleN,opt.H,opt.W],dtype=np.float32)
-			data["mask"] = np.ones([chunkSize,opt.sampleN,opt.H,opt.W],dtype=np.bool)
+			data["mask"] = np.ones([chunkSize,opt.sampleN,opt.H,opt.W],dtype=bool)
 			data["trans"] = np.ones([chunkSize,opt.sampleN,4],dtype=np.float32)
 		if self.loadFixedOut:
 			data["depth_fixedOut"] = np.ones([chunkSize,opt.outViewN,opt.outH,opt.outW],dtype=np.float32)
-			data["mask_fixedOut"] = np.ones([chunkSize,opt.outViewN,opt.outH,opt.outW],dtype=np.bool)
+			data["mask_fixedOut"] = np.ones([chunkSize,opt.outViewN,opt.outH,opt.outW],dtype=bool)
 		# load data
 		for c in range(chunkSize):
 			CAD = self.CADs[idx[c]]
@@ -62,10 +67,11 @@ class Loader():
 def makeBatch(opt,dataloader,PH):
 	data = dataloader.readyChunk
 	inputImage,targetTrans,depthGT,maskGT = PH
-	modelIdx = np.random.permutation(opt.chunkSize)[:opt.batchSize]
+	rng = dataloader.batchRng
+	modelIdx = rng.permutation(opt.chunkSize)[:opt.batchSize]
 	modelIdxTile = np.tile(modelIdx,[opt.novelN,1]).T
-	angleIdx = np.random.randint(24,size=[opt.batchSize])
-	sampleIdx = np.random.randint(opt.sampleN,size=[opt.batchSize,opt.novelN])
+	angleIdx = rng.randint(24,size=[opt.batchSize])
+	sampleIdx = rng.randint(opt.sampleN,size=[opt.batchSize,opt.novelN])
 	batch = {
 		inputImage: data["image_in"][modelIdx,angleIdx],
 		targetTrans: data["trans"][modelIdxTile,sampleIdx],
@@ -78,8 +84,9 @@ def makeBatch(opt,dataloader,PH):
 def makeBatchFixed(opt,dataloader,PH):
 	data = dataloader.readyChunk
 	inputImage,depthGT,maskGT = PH
-	modelIdx = np.random.permutation(opt.chunkSize)[:opt.batchSize]
-	angleIdx = np.random.randint(24,size=[opt.batchSize])
+	rng = dataloader.batchRng
+	modelIdx = rng.permutation(opt.chunkSize)[:opt.batchSize]
+	angleIdx = rng.randint(24,size=[opt.batchSize])
 	batch = {
 		inputImage: data["image_in"][modelIdx,angleIdx],
 		depthGT: np.transpose(data["depth_fixedOut"][modelIdx],axes=[0,2,3,1]),

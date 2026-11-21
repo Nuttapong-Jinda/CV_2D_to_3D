@@ -1,6 +1,8 @@
 import numpy as np
-import scipy.misc
-import tensorflow as tf
+import imageio.v2 as imageio
+from PIL import Image
+import tensorflow.compat.v1 as tf
+tf.disable_v2_behavior()
 import os
 import termcolor
 
@@ -20,9 +22,13 @@ def projection(Vs,Vt):
 def mkdir(path):
 	if not os.path.exists(path): os.makedirs(path)
 def imread(fname):
-	return scipy.misc.imread(fname)/255.0
-def imsave(fname,array):
-	scipy.misc.toimage(array,cmin=0.0,cmax=1.0).save(fname)
+    return imageio.imread(fname) / 255.0
+def imsave(fname, array):
+    arr_uint8 = (np.clip(array, 0.0, 1.0) * 255.0).astype(np.uint8)
+    if arr_uint8.ndim == 3 and arr_uint8.shape[2] == 1:
+        arr_uint8 = arr_uint8[:, :, 0]
+        
+    Image.fromarray(arr_uint8).save(fname)
 
 # convert to colored strings
 def toRed(content): return termcolor.colored(content,"red",attrs=["bold"])
@@ -35,7 +41,7 @@ def toMagenta(content): return termcolor.colored(content,"magenta",attrs=["bold"
 # make image summary from image batch
 def imageSummary(opt,tag,image,H,W):
 	blockSize = opt.visBlockSize
-	imageOne = tf.batch_to_space(image[:blockSize**2],crops=[[0,0],[0,0]],block_size=blockSize)
+	imageOne = tf.batch_to_space_nd(image[:blockSize**2], block_shape=[blockSize, blockSize], crops=[[0,0],[0,0]])
 	imagePermute = tf.reshape(imageOne,[H,blockSize,W,blockSize,-1])
 	imageTransp = tf.transpose(imagePermute,[1,0,3,2,4])
 	imageBlocks = tf.reshape(imageTransp,[1,H*blockSize,W*blockSize,-1])
