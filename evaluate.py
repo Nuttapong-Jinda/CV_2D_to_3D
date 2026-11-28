@@ -26,7 +26,7 @@ tf.reset_default_graph()
 # build graph
 with tf.device("/gpu:0"):
 	# ------ define input data ------
-	inputImage = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.inH,opt.inW,3])
+	inputImage = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.inH,opt.inW,opt.inC])
 	renderTrans = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.novelN,4])
 	depthGT = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.novelN,opt.H,opt.W,1])
 	maskGT = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.novelN,opt.H,opt.W,1])

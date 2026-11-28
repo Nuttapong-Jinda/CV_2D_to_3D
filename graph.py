@@ -20,6 +20,9 @@ def encoder(opt,image): # [B,H,W,3]
 		return relu if not final else fc
 	with tf.variable_scope("encoder"):
 		feat = image
+		assert opt.inH in (64,128),"encoder takes 64x64 or 128x128 inputs"
+		if opt.inH==128:
+			with tf.variable_scope("conv0"): feat = conv2Layer(opt,feat,32) # 64x64, so the rest is unchanged
 		with tf.variable_scope("conv1"): feat = conv2Layer(opt,feat,96) # 32x32
 		with tf.variable_scope("conv2"): feat = conv2Layer(opt,feat,128) # 16x16
 		with tf.variable_scope("conv3"): feat = conv2Layer(opt,feat,192) # 8x8
@@ -82,6 +85,9 @@ def encoder_resnet(opt,image): # [B,H,W,3]
 		return relu if not final else fc
 	with tf.variable_scope("encoder"):
 		feat = image
+		assert opt.inH in (64,128),"encoder takes 64x64 or 128x128 inputs"
+		if opt.inH==128:
+			with tf.variable_scope("conv0"): feat = conv2Layer(opt,feat,32) # 64x64, so the rest is unchanged
 		with tf.variable_scope("conv1"): feat = conv2Layer(opt,feat,32) # 32x32
 		with tf.variable_scope("conv2"): feat = conv2Layer(opt,feat,64) # 16x16
 		with tf.variable_scope("conv3"): feat = conv2Layer(opt,feat,128) # 8x8

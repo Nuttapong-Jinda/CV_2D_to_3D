@@ -25,7 +25,7 @@ if opt.seed is not None: tf.set_random_seed(opt.seed)
 # build graph
 with tf.device("/gpu:0"):
 	# ------ define input data ------
-	inputImage = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.inH,opt.inW,3])
+	inputImage = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.inH,opt.inW,opt.inC])
 	depthGT = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.outH,opt.outW,opt.outViewN])
 	maskGT = tf.placeholder(tf.float32,shape=[opt.batchSize,opt.outH,opt.outW,opt.outViewN])
 	PH = [inputImage,depthGT,maskGT]
@@ -53,7 +53,7 @@ with tf.device("/gpu:0"):
 	lr_PH = tf.placeholder(tf.float32,shape=[])
 	optim = tf.train.AdamOptimizer(learning_rate=lr_PH).minimize(loss)
 	# ------ generate summaries ------
-	summaryImage = [util.imageSummary(opt,"image_RGB",inputImage,opt.inH,opt.inW),
+	summaryImage = [util.imageSummary(opt,"image_RGB",inputImage[:,:,:,:3],opt.inH,opt.inW),
 					util.imageSummary(opt,"image_depth/pred",(1-depth)[:,:,:,0:1],opt.outH,opt.outW),
 					util.imageSummary(opt,"image_depth/valid",((1-depth)*mask)[:,:,:,0:1],opt.outH,opt.outW),
 					util.imageSummary(opt,"image_depth/GT",(1-depthGT)[:,:,:,0:1],opt.outH,opt.outW),

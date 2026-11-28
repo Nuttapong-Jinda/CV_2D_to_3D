@@ -59,7 +59,7 @@ secondary = sorted(range(1,len(results)),key=lambda i: results[i][6])
 pAdj,running = {0:results[0][6]},0
 for rank,i in enumerate(secondary):
 	running = max(running,min(1.0,(len(secondary)-rank)*results[i][6]))
-	pAdj[i] = running
+	pAdj[i] = np.nan if np.isnan(results[i][6]) else running
 
 print("\nDelta = B - A.  Unit of analysis = training run (A: {0} runs, B: {1} runs)".format(len(runsA),len(runsB)))
 print("{0:13s} {1:>15s} {2:>15s} {3:>8s} {4:>19s} {5:>8s} {6:>8s}".format("metric","A mean±SD","B mean±SD","Delta","95% CI (bootstrap)","p","p Holm"))
@@ -71,6 +71,10 @@ for i,(metric,better,sA,sB,delta,ci,p) in enumerate(results):
 		delta,"[{0:+.4f}, {1:+.4f}]".format(*ci),p,"primary" if i==0 else "{0:.4f}".format(pAdj[i])))
 metric,better,_,_,delta,ci,p = results[0]
 print("\n* primary ({0}, higher is better): ".format(metric),end="")
-if p<0.05: print("significant at alpha 0.05, B is {0} than A".format("better" if delta*better>0 else "worse"))
+if np.isnan(p): # one run in an arm: the CI only covers which chairs were tested, so it compares these two trained models, not the architectures
+	if ci[0]<=0<=ci[1]: print("no clear difference between these two trained models (CI includes 0)")
+	else: print("B is {0} than A by {1:.4f} ({2} the {3} that matters); this compares these two trained models only, not the architectures".format(
+		"better" if delta*better>0 else "worse",abs(delta),"above" if abs(delta)>=opt.mde else "below",opt.mde))
+elif p<0.05: print("significant at alpha 0.05, B is {0} than A".format("better" if delta*better>0 else "worse"))
 elif ci[0]>-opt.mde and ci[1]<opt.mde: print("not significant, and the CI lies inside +/-{0}: no difference that matters".format(opt.mde))
 else: print("not significant, but the CI reaches past +/-{0}: inconclusive (more seeds would be needed)".format(opt.mde))

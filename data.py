@@ -23,13 +23,15 @@ class Loader():
 		seed = None if opt.seed is None else [opt.seed,getattr(opt,"fromIt",0)]
 		self.chunkRng = np.random.RandomState(None if seed is None else seed+[0])
 		self.batchRng = np.random.RandomState(None if seed is None else seed+[1])
+		self.loadPoints = loadNovel and getattr(opt,"lambdaCD",0)>0 # GT surface points for the Chamfer loss
+		self.pointRng = np.random.RandomState(None if seed is None else seed+[2]) # own RNG: batches stay the same as with lambdaCD=0
 	def loadChunk(self,opt,loadRange=None):
 		data = {}
 		if loadRange is not None: idx = np.arange(loadRange[0],loadRange[1])
 		else: idx = self.chunkRng.permutation(len(self.CADs))[:opt.chunkSize]
 		chunkSize = len(idx)
 		# preallocate memory
-		data["image_in"] = np.ones([chunkSize,24,opt.inH,opt.inW,3],dtype=np.float32)
+		data["image_in"] = np.ones([chunkSize,24,opt.inH,opt.inW,opt.inC],dtype=np.float32)
 		if self.loadNovel:
 			data["depth"] = np.ones([chunkSize,opt.sampleN,opt.H,opt.W],dtype=np.float32)
 			data["mask"] = np.ones([chunkSize,opt.sampleN,opt.H,opt.W],dtype=bool)
@@ -40,7 +42,7 @@ class Loader():
 		# load data
 		for c in range(chunkSize):
 			CAD = self.CADs[idx[c]]
-			data["image_in"][c] = np.load("data/{0}_inputRGB/{1}.npy".format(opt.category,CAD))/255.0
+			data["image_in"][c] = loadInput(opt,"data/{0}_input{1}/"+CAD+".npy")
 			if self.loadNovel:
 				rawData = scipy.io.loadmat("data/{0}_depth/{1}.mat".format(opt.category,CAD))
 				depth = rawData["Z"]
@@ -51,6 +53,8 @@ class Loader():
 				data["depth"][c] = depth
 				data["mask"][c] = mask
 				data["trans"][c] = trans
+		if self.loadPoints:
+			data["points"] = np.stack([np.load("data/{0}_points/{1}.npy".format(opt.category,self.CADs[i])) for i in idx])
 			if self.loadFixedOut:
 				rawData_fixed = scipy.io.loadmat("data/{0}_depth_fixed{1}/{2}.mat".format(opt.category,opt.outViewN,CAD))
 				depth_fixed = rawData_fixed["Z"]
@@ -63,10 +67,19 @@ class Loader():
 	def shipChunk(self):
 		self.readyChunk,self.pendingChunk = self.pendingChunk,None
 
+# encoder input in [0,1]: RGB, plus depth and mask channels with --inputDepth
+# pathFormat has {0} = category and {1} = RGB / DM, e.g. "data/{0}_input{1}/<CAD>.npy"
+# 64 px RGB is the authors' renders (inputRGB); other sizes come from prepare_r2n2.py / prepare_pix3d.py (e.g. inputRGB128)
+def loadInput(opt,pathFormat):
+	size = "" if opt.inH==64 else str(opt.inH)
+	assert not (opt.inputDepth and size),"depth channels exist for 64 px inputs only"
+	rgb = np.load(pathFormat.format(opt.category,"RGB"+size))/255.0
+	return np.concatenate([rgb,np.load(pathFormat.format(opt.category,"DM"))/255.0],axis=-1) if opt.inputDepth else rgb
+
 # make training batch
 def makeBatch(opt,dataloader,PH):
 	data = dataloader.readyChunk
-	inputImage,targetTrans,depthGT,maskGT = PH
+	inputImage,targetTrans,depthGT,maskGT,*pointsGT = PH
 	rng = dataloader.batchRng
 	modelIdx = rng.permutation(opt.chunkSize)[:opt.batchSize]
 	modelIdxTile = np.tile(modelIdx,[opt.novelN,1]).T
@@ -78,6 +91,10 @@ def makeBatch(opt,dataloader,PH):
 		depthGT: np.expand_dims(data["depth"][modelIdxTile,sampleIdx],axis=-1),
 		maskGT: np.expand_dims(data["mask"][modelIdxTile,sampleIdx],axis=-1)
 	}
+	if pointsGT: # Chamfer loss: a fresh random subset of each chair's GT points
+		B,n,_ = pointsGT[0].get_shape().as_list()
+		pointIdx = dataloader.pointRng.randint(data["points"].shape[1],size=[B,n])
+		batch[pointsGT[0]] = data["points"][modelIdx[:,None],pointIdx]
 	return batch
 
 # make training batch

@@ -21,6 +21,7 @@ def set(training):
 	parser.add_argument("--novelN",		type=int,	default=5,			help="number of novel views simultaneously")
 	parser.add_argument("--arch",					default=None)
 	parser.add_argument("--seed",		type=int,	default=None,		help="random seed for weights and data order (default: unseeded)")
+	parser.add_argument("--inputDepth",	action="store_true",			help="add depth and mask input channels (precomputed by depth_input.py)")
 	if training: # training
 		parser.add_argument("--batchSize",	type=int,	default=20,			help="batch size for training")
 		parser.add_argument("--chunkSize",	type=int,	default=100,		help="data chunk size to load")
@@ -29,6 +30,7 @@ def set(training):
 		parser.add_argument("--lrDecay",	type=float,	default=1.0,		help="learning rate decay multiplier")
 		parser.add_argument("--lrStep",		type=int,	default=20000,		help="learning rate decay step size")
 		parser.add_argument("--lambdaDepth",type=float,	default=1.0,		help="loss weight factor (depth)")
+		parser.add_argument("--lambdaCD",	type=float,	default=0.0,		help="loss weight factor (3D Chamfer vs GT points from prepare_points.py, train.py only; 0 = off)")
 		parser.add_argument("--fromIt",		type=int,	default=0,			help="resume training from iteration number")
 		parser.add_argument("--toIt",		type=int,	default=100000,		help="run training to iteration number")
 	else: # evaluation
@@ -44,6 +46,7 @@ def set(training):
 	# ------ below automatically set ------
 	opt.training = training
 	opt.inH,opt.inW = [int(x) for x in opt.inSize.split("x")]
+	opt.inC = 5 if opt.inputDepth else 3 # RGB (+ depth, mask)
 	opt.outH,opt.outW = [int(x) for x in opt.outSize.split("x")]
 	opt.H,opt.W = [int(x) for x in opt.predSize.split("x")]
 	opt.visBlockSize = int(np.floor(np.sqrt(opt.batchSize)))
