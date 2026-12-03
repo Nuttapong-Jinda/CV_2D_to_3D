@@ -109,3 +109,6 @@ resources/
 data/pix3d_*
 data/r2n2_download/
 data/depth_preview.png
+
+ndata/0*
+ndata/_*

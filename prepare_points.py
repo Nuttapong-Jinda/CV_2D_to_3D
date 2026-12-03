@@ -3,11 +3,13 @@
 # writes data/<category>_points/<CAD>.npy [N,3] for the train chairs
 # usage: python prepare_points.py --check   (test chairs vs the mesh-sampled GT in data/<category>_testGT, and view coverage)
 #        python prepare_points.py           (all train chairs)
+#   [--category=<synset id>] for the other categories (default 03001627, chairs)
 import numpy as np,scipy.io,os,sys,zlib
 from multiprocessing import Pool
 from scipy.spatial import cKDTree
 
-CAT,N,VOXEL,RENDER_DEPTH = "03001627",8192,0.006,1.0
+N,VOXEL,RENDER_DEPTH = 8192,0.006,1.0
+CAT = next((a.split("=")[1] for a in sys.argv if a.startswith("--category=")),"03001627")
 OFFSET = 0.5 # pixel centre; --check: F@1% vs the test GT 0.901 / 0.910 / 0.917 for offsets 0 / 0.4 / 0.5
 
 def quatToR(q): # = transform.quaternionToRotMatrix

@@ -15,7 +15,7 @@ parser.add_argument("--mde",type=float,default=0.02,help="smallest difference in
 parser.add_argument("--boot",type=int,default=10000,help="bootstrap rounds")
 opt = parser.parse_args()
 # name, column in allMetrics, +1 if higher is better; the first one is the primary metric
-METRICS = [("F@1%",2,+1),("accuracy",0,-1),("completeness",1,-1),("F@2%",3,+1)]
+METRICS = [("F@1%",2,+1),("accuracy",0,-1),("completeness",1,-1),("F@2%",3,+1),("legs",4,+1)] # legs: only when every run has it (newer evaluate_metrics.py)
 
 def loadArm(pattern):
 	files = sorted(glob.glob("results_{0}/metrics_{1}_{2}.npz".format(opt.group,pattern,opt.chairs)))
@@ -28,6 +28,7 @@ def perChair(runs,col): # [runs,chairs]: mean over the 24 input views of each ch
 	return np.stack([np.nanmean(r["allMetrics"][:,:,col],axis=1) for r in runs])
 
 namesA,runsA = loadArm(opt.a)
+METRICS = [m for m in METRICS if all(r["allMetrics"].shape[-1]>m[1] for r in runsA+(loadArm(opt.b)[1] if opt.b else []))]
 for name,r in zip(namesA,runsA): print("A  {0:28s} ".format(name)+"  ".join("{0} {1:.4f}".format(m,np.nanmean(r["allMetrics"][:,:,c])) for m,c,_ in METRICS))
 if opt.b is None:
 	scores = perChair(runsA,METRICS[0][1]).mean(axis=1)

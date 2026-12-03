@@ -59,7 +59,7 @@ def render2D(opt,XYZid,ML,renderTrans): # [B,1,VHW]
 		YnewCatInt = tf.to_int32(tf.round(YnewCat))
 		maskInside = (XnewCatInt>=0)&(XnewCatInt<opt.upscale*opt.W)&(YnewCatInt>=0)&(YnewCatInt<opt.upscale*opt.H)
 		valueInt = tf.stack([XnewCatInt,YnewCatInt,batchIdxCat,novelIdxCat],axis=1) # [BNVHW,d]
-		valueFloat = tf.stack([1/(ZnewCat+offsetDepth+1e-8),MLcat],axis=1) # [BNVHW,d]
+		valueFloat = tf.stack([ZnewCat,MLcat],axis=1) # [BNVHW,d] (inverted after masking: 1/Z of a dropped point still sends 0*inf=NaN back through boolean_mask)
 		insideInt = tf.boolean_mask(valueInt,maskInside) # [U,d]
 		insideFloat = tf.boolean_mask(valueFloat,maskInside) # [U,d]
 		_,MLnewValid = tf.unstack(insideFloat,axis=1) # [U]
@@ -70,7 +70,8 @@ def render2D(opt,XYZid,ML,renderTrans): # [B,1,VHW]
 		invisInt = tf.boolean_mask(insideInt,~maskExist)
 		invisFloat = tf.boolean_mask(insideFloat,~maskExist)
 		XnewVis,YnewVis,batchIdxVis,novelIdxVis = tf.unstack(visInt,axis=1) # [U]
-		iZnewVis,MLnewVis = tf.unstack(visFloat,axis=1) # [U]
+		ZnewVis,MLnewVis = tf.unstack(visFloat,axis=1) # [U]
+		iZnewVis = 1/(ZnewVis+offsetDepth+1e-8)
 		XnewInvis,YnewInvis,batchIdxInvis,novelIdxInvis = tf.unstack(invisInt,axis=1) # [U]
 		_,MLnewInvis = tf.unstack(invisFloat,axis=1) # [U]
 		# map to upsampled inverse depth and mask (visible)

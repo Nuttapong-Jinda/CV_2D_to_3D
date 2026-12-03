@@ -4,8 +4,13 @@
 # writes data/pix3d_boxes/<detector>_<photos>.json: [{img, size:[w,h], boxes:[[x0,y0,x1,y1,score,label],...]}] in photo pixels
 # usage (~/depth, torch): python -I prepare_boxes.py data/pix3d_download owlv2|gdino|rtdetr select|chair [N]  (N: first N photos, a smoke test)
 #        python -I prepare_boxes.py --photos <category> <out.json> photo.jpg ...  (any photos, gdino: what reconstruct.py runs)
+#          category "auto": one prompt per name in AUTO; pick_box.pickAny chooses the object's box and SigLIP names the category of that crop
+#          (whole photo if no box), stored as "category" in each row. Right on 160 Pix3D photos (40 per category): gdino's labels 80%,
+#          SigLIP 93% (chair 35/40, sofa 39/40, table 35/40, wardrobe 40/40; 1 of 120 non-chairs called chair)
 import numpy as np,json,os,sys,io,time,zipfile,torch
 from PIL import Image
+sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))) # pick_box (run with -I, which leaves the script's folder off the path)
+import pick_box
 
 if sys.argv[1]=="--photos": # the detector run-automask-dev.sh picked
 	src,det,(category,path),archive = "","gdino",sys.argv[2:4],None
@@ -20,6 +25,9 @@ else:
 	path = "data/pix3d_boxes/{0}_{1}{2}.json".format(det,which,"" if len(sys.argv)<=4 else "_"+sys.argv[4])
 device = "cuda" if torch.cuda.is_available() else "cpu"
 THRESHOLD = 0.05
+AUTO = pick_box.CATEGORIES
+SIGLIP = ("google/siglip-base-patch16-224","7fd15f0689c79d79e38b1c2e2e2370a7bf2761ed") # Apache-2.0, safetensors, pinned commit
+PROMPTS = { "chair":["a photo of a chair."],"sofa":["a photo of a sofa."],"table":["a photo of a table."],"cabinet":["a photo of a cabinet.","a photo of a wardrobe."] }
 
 def openImage(path):
 	file = os.path.join(src,path)
@@ -38,6 +46,18 @@ else:
 	name = "PekingU/rtdetr_r50vd"
 	processor,model = RTDetrImageProcessor.from_pretrained(name),RTDetrForObjectDetection.from_pretrained(name)
 model = model.to(device).eval()
+if entries and entries[0]["category"]=="auto":
+	from transformers import AutoModel
+	clipProcessor = AutoProcessor.from_pretrained(SIGLIP[0],revision=SIGLIP[1])
+	clipModel = AutoModel.from_pretrained(SIGLIP[0],revision=SIGLIP[1],use_safetensors=True).to(device).eval()
+	texts,owner = zip(*[(t,c) for c in AUTO for t in PROMPTS[c]])
+
+@torch.no_grad()
+def classify(img,boxes): # category of the object pick_box.pickAny would choose (SigLIP zero-shot on its crop)
+	box,_ = pick_box.pickAny(boxes,img.size)
+	if box: img = img.crop(pick_box.padBox(box,img.size))
+	inputs = clipProcessor(text=list(texts),images=img,padding="max_length",return_tensors="pt").to(device)
+	return owner[int(clipModel(**inputs).logits_per_image[0].argmax())]
 
 @torch.no_grad()
 def detect(img,category):
@@ -49,6 +69,7 @@ def detect(img,category):
 		r = processor.image_processor.post_process_object_detection(out,threshold=THRESHOLD,target_sizes=torch.tensor([[side,side]]))[0]
 		labels = [category]*len(r["scores"])
 	elif det=="gdino":
+		if category=="auto": return sorted((b for c in AUTO for b in detect(img,c)),key=lambda b: -b[4]) # labels = prompts, for pickAny
 		inputs = processor(images=img,text=category+".",return_tensors="pt").to(device)
 		out = model(**inputs)
 		r = processor.post_process_grounded_object_detection(out,inputs.input_ids,threshold=THRESHOLD,text_threshold=THRESHOLD,target_sizes=[(h,w)])[0]
@@ -66,6 +87,7 @@ for k,e in enumerate(entries):
 	img = openImage(e["img"]).convert("RGB")
 	t = time.time()
 	rows.append(dict(img=e["img"],size=list(img.size),boxes=detect(img,e["category"])))
+	if e["category"]=="auto": rows[-1]["category"] = classify(img,rows[-1]["boxes"])
 	seconds.append(time.time()-t)
 	if (k+1)%500==0: print("{0}/{1}".format(k+1,len(entries)),flush=True)
 os.makedirs(os.path.dirname(path) or ".",exist_ok=True)

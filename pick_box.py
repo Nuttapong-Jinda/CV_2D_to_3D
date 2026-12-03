@@ -8,16 +8,28 @@ from PIL import Image
 LABELS = { "chair":["chair"],"sofa":["sofa"],"table":["diningtable","table"],"desk":["diningtable","desk"] } # rtdetr names its COCO classes the VOC way (diningtable, sofa); owlv2/gdino: the prompt
 RULE = dict(alpha=1.0,beta=1.0,pad=0.0) # set from the tuning run below (table, desk, sofa photos only, never chairs)
 
-def pick(boxes,size,category,alpha=RULE["alpha"],beta=RULE["beta"],**_):
+CATEGORIES = ["chair","sofa","table","cabinet"] # what prepare_boxes.py --photos auto asks for (its AUTO prompt)
+
+def categoryOf(label): # gdino's matched phrase -> one of CATEGORIES (a merged phrase like "chair sofa" -> the first named), else None
+	return next((c for c in CATEGORIES if c in label.split()),None)
+
+def best(boxes,size,keep,alpha=RULE["alpha"],beta=RULE["beta"]): # the top box (and its label) among those whose label passes keep
 	w,h = size
-	best,value = None,-1
+	top,label,value = None,None,-1
 	for x0,y0,x1,y1,s,l in boxes:
-		if l not in LABELS.get(category,[category]): continue
+		if not keep(l): continue
 		area = (x1-x0)*(y1-y0)/(w*h)
 		centre = max(0,1-np.hypot((x0+x1)/2/w-0.5,(y0+y1)/2/h-0.5)/np.hypot(0.5,0.5))
 		v = s*area**alpha*centre**beta
-		if v>value: best,value = [x0,y0,x1,y1],v
-	return best
+		if v>value: top,label,value = [x0,y0,x1,y1],l,v
+	return top,label
+
+def pick(boxes,size,category,alpha=RULE["alpha"],beta=RULE["beta"],**_):
+	return best(boxes,size,lambda l: l in LABELS.get(category,[category]),alpha,beta)[0]
+
+def pickAny(boxes,size): # for prepare_boxes.py --photos auto: (box, category) of the object to reconstruct, (None, None) if nothing found
+	box,label = best(boxes,size,lambda l: categoryOf(l) is not None)
+	return box,(categoryOf(label) if box else None)
 
 def padBox(box,size,pad=RULE["pad"],**_): # integer pixel box grown by pad x its side on each edge, clipped to the photo
 	x0,y0,x1,y1 = box; w,h = size; dx,dy = (x1-x0)*pad,(y1-y0)*pad

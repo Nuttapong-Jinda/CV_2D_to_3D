@@ -85,6 +85,9 @@ with tf.Session(config=tfConfig) as sess:
 		util.restoreModelFromIt(opt,sess,saver,opt.fromIt)
 		print(util.toMagenta("resuming from iteration {0}...".format(opt.fromIt)))
 	else:
+		if opt.load: # continue from another pretrained model (e.g. the chair model before multi-category pretraining)
+			util.restoreModel(opt,sess,saver)
+			print(util.toMagenta("loading pretrained ({0}) to continue...".format(opt.load)))
 		summaryWriter.add_graph(sess.graph)
 	print(util.toMagenta("start training..."))
 

@@ -7,13 +7,16 @@
 #   preview.png    the first 96 inputs, to eyeball
 #   inputRGB128.npy with the optional size argument 128: gray background, chair at 90% of the frame (like prepare_r2n2.py)
 #   inputRGB128-<rembg model>.npy with a mask folder from prepare_masks.py: cut out by the automatic masks instead of Pix3D's (real use)
-# usage: python -I prepare_pix3d.py data/pix3d_download [128 [data/pix3d_masks/<rembg model>]]   (the folder with pix3d.json, img/, mask/, model/)
+# usage: python -I prepare_pix3d.py data/pix3d_download [128 [data/pix3d_masks/<rembg model>]] [--category=<Pix3D category>]   (the folder with pix3d.json, img/, mask/, model/)
+#   --category: sofa, table, wardrobe, ... (default chair) -> data/pix3d_<category>/; the same frame conversion (Pix3D models face +z's opposite in all categories)
 import numpy as np,json,os,sys,zlib
 from functools import partial
 from multiprocessing import Pool
 from PIL import Image
 
-src,out = sys.argv[1],"data/pix3d_chair"
+CATEGORY = next((a.split("=")[1] for a in sys.argv if a.startswith("--category=")),"chair")
+args = [a for a in sys.argv[1:] if not a.startswith("--")] # sys.argv stays as it is: prepare_r2n2.py imports this and reads its own flags
+src,out = args[0] if args else None,"data/pix3d_"+CATEGORY
 SIZE,FILL,GT_N = 64,63/64,100000 # training renders: chair's longest side ~63 of 64 px
 CROP = { 64:{},128:dict(size=128,fill=0.9,bg=127.5) } # cropPhoto settings per input size, shared with prepare_r2n2.py
 # Pix3D model frame: +x left, +y up, +z away from the viewer of the front view (= towards the chair back)
@@ -82,24 +85,24 @@ def preparePhoto(e,masks=None,**crop):
 	return cropPhoto(img,mask,**crop)
 
 if __name__=="__main__":
-	entries = [e for e in json.load(open(os.path.join(src,"pix3d.json"))) if e["category"]=="chair"
+	entries = [e for e in json.load(open(os.path.join(src,"pix3d.json"))) if e["category"]==CATEGORY
 			   and not (e["truncated"] or e["occluded"] or e["slightly_occluded"])]
 	entries.sort(key=lambda e: (e["model"],e["img"]))
 	models = sorted({e["model"] for e in entries})
 	keys = [modelKey(m) for m in models]
 	assert len(set(keys))==len(keys),"two models map to one GT file"
-	print("{0} chair photos, {1} CAD models".format(len(entries),len(models)),flush=True)
+	print("{0} {1} photos, {2} CAD models".format(len(entries),CATEGORY,len(models)),flush=True)
 	os.makedirs(out+"/gt",exist_ok=True)
 	with Pool(8) as pool:
 		backX = np.array(pool.map(prepareGT,models))
 		print("GT done",flush=True)
-		size = int(sys.argv[2]) if len(sys.argv)>2 else SIZE
-		masks = sys.argv[3].rstrip("/") if len(sys.argv)>3 else None
+		size = int(args[1]) if len(args)>1 else SIZE
+		masks = args[2].rstrip("/") if len(args)>2 else None
 		images = np.stack(pool.map(partial(preparePhoto,masks=masks,**CROP[size]),entries,chunksize=16))
 	tag = ("" if size==SIZE else str(size))+("-"+os.path.basename(masks) if masks else "")
 	np.save(out+"/inputRGB{0}.npy".format(tag),images)
 	json.dump([{ "img":e["img"],"model":modelKey(e["model"]),"img_source":e["img_source"] } for e in entries],open(out+"/info.json","w"),indent=1)
 	Image.fromarray(np.concatenate([np.concatenate(list(images[r*16:(r+1)*16]),axis=1) for r in range(6)],axis=0)).save(out+"/preview{0}.png".format(tag))
 	# self-check of TO_GT: the backrest (top of the chair) should sit towards -x, as in the ShapeNet test GT
-	print("backrest towards -x in {0:.0%} of {1} models ({2} flat-topped)".format(np.mean(backX[~np.isnan(backX)]<0),len(backX),np.isnan(backX).sum()))
+	if CATEGORY=="chair": print("backrest towards -x in {0:.0%} of {1} models ({2} flat-topped)".format(np.mean(backX[~np.isnan(backX)]<0),len(backX),np.isnan(backX).sum()))
 	print("saved {0} photos to {1}".format(len(images),out))

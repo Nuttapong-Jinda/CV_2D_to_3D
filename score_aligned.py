@@ -22,7 +22,8 @@ def load(src,path): # sets the globals the pool workers read (they are forked, s
 	d = np.load(path)
 	points,count,imgs,frame = d["points"],d["count"],list(d["img"]),str(d["frame"])
 	name,N = os.path.basename(path)[len("pred_"):-len(".npz")].rsplit("_",1)
-	gtKey = { p["img"]:p["model"] for p in json.load(open("data/pix3d_chair/info.json")) }
+	gtKey = { p["img"]:p["model"] for c in ("chair","sofa","table","wardrobe") if os.path.exists("data/pix3d_{0}/info.json".format(c)) # img/<category>/...
+			  for p in json.load(open("data/pix3d_{0}/info.json".format(c))) }
 	pose = { e["img"]:np.array(e["rot_mat"]) for e in json.load(open(os.path.join(src,"pix3d.json"))) }
 	MODES = ["raw","norm","icp","free"] if frame=="gt" else ["norm","icp","free"]
 
@@ -31,15 +32,16 @@ SIGNED = [np.eye(3)[list(p)]*s for p in itertools.permutations(range(3)) for s i
 CANDIDATES = [(M,t) for M in SIGNED for t in (False,True)]
 
 def metrics(pred,Vgt,tree,rng,n=SAMPLE_N): # = evaluate_metrics.cloudMetrics (n smaller for the convention search)
-	if len(pred)==0: return [np.nan,np.nan]+[0.0]*len(TAUS)
+	if len(pred)==0: return [np.nan,np.nan]+[0.0]*len(TAUS)+[0.0]
 	sample = lambda V: V[rng.choice(len(V),n,replace=False)] if len(V)>n else V
 	distPred = tree.query(sample(pred))[0] # pred->GT
-	distGT = cKDTree(pred).query(sample(Vgt))[0] # GT->pred
+	G = sample(Vgt); distGT = cKDTree(pred).query(G)[0] # GT->pred
 	fscores = []
 	for tau in TAUS:
 		precision,recall = (distPred<tau).mean(),(distGT<tau).mean()
 		fscores.append(2*precision*recall/(precision+recall) if precision+recall>0 else 0.0)
-	return [distPred.mean()*100,distGT.mean()*100]+fscores
+	y = G[:,1]; low = y<y.min()+0.35*(y.max()-y.min()) # legs, as in evaluate_metrics.py
+	return [distPred.mean()*100,distGT.mean()*100]+fscores+[(distGT[low]<0.02).mean()]
 
 def icp(pred,Vgt,tree,rng,iters=30,n=5000): # rigid point-to-point; pairs beyond the 90th percentile distance are ignored (floaters)
 	S = pred[rng.choice(len(pred),min(n,len(pred)),replace=False)]
@@ -70,7 +72,7 @@ def toGT(k,M,transpose): # TripoSR frame -> camera (M) -> Pix3D model frame (rot
 	return points[k,:count[k]].astype(np.float64)@(P.TO_GT@(R if transpose else R.T)@M).T
 
 def loadGT(k):
-	Vgt = np.load("data/pix3d_chair/gt/{0}.npy".format(gtKey[imgs[k]])).astype(np.float64)
+	Vgt = np.load("data/pix3d_{0}/gt/{1}.npy".format(imgs[k].split("/")[1],gtKey[imgs[k]])).astype(np.float64)
 	return Vgt,cKDTree(Vgt)
 
 def searchPhoto(k): # F@2% of every candidate convention on photo k (norm mode, smaller samples)
@@ -100,9 +102,9 @@ if __name__=="__main__":
 	load(*sys.argv[1:3])
 	if frame=="camera": CONVENTION = findConvention()
 	with Pool(12) as pool: # forked after CONVENTION is set, so the workers see it
-		M = np.array(pool.map(scorePhoto,range(len(imgs)),chunksize=8)) # [N,modes,4]
+		M = np.array(pool.map(scorePhoto,range(len(imgs)),chunksize=8)) # [N,modes,5]
 	for i,mode in enumerate(MODES):
 		np.savez("results_p1/metrics_{0}-{1}_{2}.npz".format(name,mode,N),allMetrics=M[:,i:i+1],pointN=count[:,None],CADs=np.array(imgs),taus=np.array(TAUS))
 		mean = np.nanmean(M[:,i],axis=0)
-		print("{0}-{1}: accuracy {2:.4f}, completeness {3:.4f}, F@1% {4:.4f}, F@2% {5:.4f} ({6} photos, {7} empty)".format(name,mode,*mean,len(imgs),(count==0).sum()))
+		print("{0}-{1}: accuracy {2:.4f}, completeness {3:.4f}, F@1% {4:.4f}, F@2% {5:.4f}, legs {6:.4f} ({7} photos, {8} empty)".format(name,mode,*mean,len(imgs),(count==0).sum()))
 	if "seconds" in d: print("seconds per photo: {0:.3f} image -> triplane, {1:.3f} triplane -> mesh; peak GPU memory {2:.0f} MB".format(*d["seconds"].mean(0),float(d["peakMB"])))

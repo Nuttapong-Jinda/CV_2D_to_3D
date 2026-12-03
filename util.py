@@ -56,5 +56,7 @@ def restoreModel(opt,sess,saver):
 	saver.restore(sess,"models_{0}/{1}.ckpt".format(opt.group,opt.load))
 # save model
 def saveModel(opt,sess,saver,it):
+	# NaN weights don't show in the loss (NaN points fail the mask test and drop out), so check before saving
+	assert all(np.isfinite(v).all() for v in sess.run(tf.trainable_variables())),"NaN/Inf weights at it.{0}, not saved".format(it)
 	saver.save(sess,"models_{0}/{1}_it{2}.ckpt".format(opt.group,opt.model,it))
 

@@ -14,26 +14,28 @@ parser = argparse.ArgumentParser(add_help=False)
 parser.add_argument("--testN",type=int,default=0,help="evaluate N evenly spaced test chairs (0 = all)")
 parser.add_argument("--note",default="",help="what this run changed (shown in the experiment log)")
 parser.add_argument("--pix3d",action="store_true",help="evaluate on real photos (data/pix3d_chair from prepare_pix3d.py) instead of the ShapeNet test set")
+parser.add_argument("--pix3dCategory",default="chair",help="with --pix3d: data/pix3d_<this> (prepare_pix3d.py --category); results differ by photo count in their names")
 parser.add_argument("--savePred",action="store_true",help="with --pix3d: also save each predicted cloud (up to 20K points) for score_aligned.py")
 parser.add_argument("--masks",default="",help="with --pix3d: photos cut out by automatic masks, i.e. data/pix3d_chair/inputRGB128-<rembg model>.npy from prepare_pix3d.py; results are named <load>-<rembg model>")
-parser.add_argument("--filter",default="",help="drop floaters before scoring: sor:<std ratio> (statistical outlier removal) or views:<allowed violations>[:<depth tolerance>] (multi-view consistency); results are named <load>-sor2, <load>-views3t0.04 etc.")
+parser.add_argument("--filter",default="",help="drop floaters before scoring: sor:<std ratio> (statistical outlier removal) views:<allowed violations>[:<depth tolerance>] (multi-view consistency), mesh:<Taubin iterations> (mesh.py surface, 50K points sampled on it) or ml:<t> (mask logit > t instead of > 0); results are named <load>-sor2, <load>-views3t0.04, <load>-ml1 etc.")
 evalOpt,sys.argv[1:] = parser.parse_known_args()
 
 import tensorflow.compat.v1 as tf
 tf.disable_v2_behavior()
-import data,graph,transform
+import data,graph,transform,mesh
 import options
 
 opt = options.set(training=False)
 opt.batchSize = opt.inputViewN # all 24 views of one chair per batch
 TAUS = [0.01,0.02] # F-score thresholds; the object fits in [-0.5,0.5]^3, so 1% and 2% of the box side
+LEG_H,LEG_TAU = 0.35,0.02 # "legs": recall within 2% of the GT points in the bottom 35% of the chair's height (y is up)
 SAMPLE_N = 20000 # query points per direction; trees keep ALL points (sampling a tree's points biases distances up)
 rng = np.random.default_rng(0)
 FILTER,*PARAMS = evalOpt.filter.split(":") if evalOpt.filter else [""]
-assert (FILTER,len(PARAMS)) in [("",0),("sor",1),("views",1),("views",2)],"--filter is sor:<ratio> or views:<allowed>[:<tolerance>]"
+assert (FILTER,len(PARAMS)) in [("",0),("sor",1),("views",1),("views",2),("mesh",1),("ml",1)],"--filter is sor:<ratio>, views:<allowed>[:<tolerance>], mesh:<smoothing iterations> or ml:<mask logit threshold>"
 PARAMS = [float(p) for p in PARAMS]
 assert evalOpt.pix3d or not evalOpt.masks,"--masks is for Pix3D only"
-name = opt.load+("-"+FILTER+"t".join("{0:g}".format(p) for p in PARAMS) if FILTER else "")+("-"+evalOpt.masks if evalOpt.masks else "") # what the results are saved as
+name = opt.load+("-"+FILTER+"t".join("{0:g}".format(p) for p in PARAMS) if FILTER else "")+("-"+evalOpt.masks if evalOpt.masks else "")+("-"+opt.category.replace(",","+") if opt.category!="03001627" and not evalOpt.pix3d else "") # what the results are saved as (other ShapeNet categories: <load>-<synset>)
 
 # build graph (same as evaluate.py)
 with tf.device("/gpu:0"):
@@ -51,17 +53,19 @@ with tf.device("/gpu:0"):
 def sample(V):
 	return V[rng.choice(len(V),SAMPLE_N,replace=False)] if len(V)>SAMPLE_N else V
 
-# [accuracy, completeness, F@tau...] for one predicted cloud; distances x100 like evaluate_dist.py
+# [accuracy, completeness, F@tau..., legs] for one predicted cloud; distances x100 like evaluate_dist.py
 def cloudMetrics(pred,treeGT,VgtQuery):
-	if len(pred)==0: return [np.nan,np.nan]+[0.0]*len(TAUS)
+	if len(pred)==0: return [np.nan,np.nan]+[0.0]*len(TAUS)+[0.0]
 	distPred = treeGT.query(sample(pred),workers=-1)[0] # pred->GT
 	distGT = cKDTree(pred).query(VgtQuery,workers=-1)[0] # GT->pred
 	fscores = []
 	for tau in TAUS:
 		precision,recall = (distPred<tau).mean(),(distGT<tau).mean()
 		fscores.append(2*precision*recall/(precision+recall) if precision+recall>0 else 0.0)
-	return [distPred.mean()*100,distGT.mean()*100]+fscores
+	y = VgtQuery[:,1]; low = y<y.min()+LEG_H*(y.max()-y.min())
+	return [distPred.mean()*100,distGT.mean()*100]+fscores+[(distGT[low]<LEG_TAU).mean()]
 
+MESH_N = 50000 # points sampled on the mesh surface (the raw clouds have ~20-35K)
 SOR_K,DEPTH_TOL = 16,PARAMS[1] if len(PARAMS)>1 else 0.02 # DEPTH_TOL in object units (the object fits in [-0.5,0.5]^3)
 def keepSOR(pts,ratio): # statistical outlier removal: drop points whose mean distance to their 16 nearest neighbours is unusually large
 	if len(pts)<=SOR_K: return np.ones(len(pts),bool)
@@ -84,7 +88,7 @@ def keepViews(pts,src,xyz,ml,allowed): # multi-view consistency: a point is in f
 		bad += ~seen&(src!=j)
 	return bad<=allowed
 
-PIX3D = "data/pix3d_chair"
+PIX3D = "data/pix3d_"+evalOpt.pix3dCategory
 if evalOpt.pix3d: # one cloud per photo; photos are grouped by CAD model (see prepare_pix3d.py)
 	photos = json.load(open(PIX3D+"/info.json"))
 	imagesAll = data.loadInput(opt,PIX3D+"/input{1}"+("-"+evalOpt.masks if evalOpt.masks else "")+".npy")
@@ -92,7 +96,7 @@ if evalOpt.pix3d: # one cloud per photo; photos are grouped by CAD model (see pr
 else:
 	CADs,viewN = data.Loader(opt,loadNovel=False,loadTest=True).CADs,opt.inputViewN
 if evalOpt.testN: CADs = CADs[::max(1,len(CADs)//evalOpt.testN)][:evalOpt.testN]
-allMetrics = np.zeros([len(CADs),viewN,2+len(TAUS)])
+allMetrics = np.zeros([len(CADs),viewN,3+len(TAUS)])
 pointN = np.zeros([len(CADs),viewN])
 if evalOpt.savePred:
 	assert evalOpt.pix3d,"--savePred is for Pix3D only (ShapeNet would be 1356 x 24 clouds)"
@@ -140,10 +144,11 @@ with tf.Session(config=tfConfig) as sess:
 				assert np.allclose(back[:,:3],xyzRaw[0][...,[j,V+j,2*V+j]].reshape(HW,3),atol=1e-2),"toPixel is not the inverse of fuse3D"
 		for a,(m,v,key) in enumerate(jobs):
 			treeGT,VgtQuery = groundTruth(key)
-			on = ml[a,0]>0
+			on = ml[a,0]>(PARAMS[0] if FILTER=="ml" else 0) # ml:<t> keeps only points the mask is more confident about
 			pred = xyz[a].T[on] # [N,3]
 			if FILTER=="sor": pred = pred[keepSOR(pred,PARAMS[0])]
 			if FILTER=="views": pred = pred[keepViews(pred,src[on],xyzRaw[a],mlRaw[a],PARAMS[0])]
+			if FILTER=="mesh": pred = mesh.samplePoints(*mesh.fromCloud(pred,smooth=int(PARAMS[0])),MESH_N,rng)
 			pred = np.stack([pred[:,0],pred[:,2],-pred[:,1]],axis=1) # same axis swap as evaluate_dist.py
 			pointN[m,v] = len(pred)
 			allMetrics[m,v] = cloudMetrics(pred,treeGT,VgtQuery)
@@ -159,6 +164,7 @@ def toRow(M,P):
 	mean = np.nanmean(M.reshape(-1,M.shape[-1]),axis=0)
 	row = { "accuracy":round(float(mean[0]),4),"completeness":round(float(mean[1]),4) }
 	for t,tau in enumerate(TAUS): row["fscore_{0}".format(tau)] = round(float(mean[2+t]),4)
+	row["legs"] = round(float(mean[2+len(TAUS)]),4)
 	row["points"] = round(float(P.mean()),1)
 	return row
 info = { "model":name,"arch":opt.arch,"data":"pix3d" if evalOpt.pix3d else "shapenet","chairs":len(CADs),"evaluated":time.strftime("%Y-%m-%d %H:%M") }
