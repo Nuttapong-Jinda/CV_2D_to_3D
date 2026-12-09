@@ -1,0 +1,8 @@
+# detector env for prepare_boxes.py, which reconstruct.py runs as a separate process (--boxPython): torch's cuDNN clashes with TensorFlow's
+# Grounding DINO tiny finds the object, SigLIP picks the category; both download from Hugging Face on the first run
+torch==2.15.0  # tested: the +cu132 wheel; pick the build for your CUDA (or CPU) at pytorch.org
+transformers==5.24.0
+sentencepiece==0.2.3  # SigLIP's tokenizer
+protobuf==7.36.2
+pillow==13.0.0
+numpy==2.5.5

@@ -1,3 +1,5 @@
+> **This fork:** one furniture photo → 3D point cloud (`reconstruct.py`). Setup and usage: [RUN.md](RUN.md). The original README follows.
+
 ## Learning Efficient Point Cloud Generation for Dense 3D Object Reconstruction
 [Chen-Hsuan Lin](https://chenhsuanlin.bitbucket.io/),
 [Chen Kong](https://www.cs.cmu.edu/~chenk/),

@@ -1,0 +1,14 @@
+# main env for reconstruct.py: the TensorFlow model + the rembg cut-out (see RUN.md)
+# Linux or WSL2, Python 3.12, NVIDIA driver for CUDA 12. Tested versions (RTX 4060 Laptop 8 GB, WSL2)
+# CPU only: tensorflow==2.21.0 instead of tensorflow[and-cuda], onnxruntime==1.23.2 instead of onnxruntime-gpu
+tensorflow[and-cuda]==2.21.0
+numpy==2.5.5
+scipy==1.18.1
+scikit-image==0.26.0
+pillow==13.0.0
+imageio==2.38.2
+termcolor==3.3.0
+rembg==2.0.88
+onnxruntime-gpu==1.23.2  # uses the CUDA 12 libs TF brings; newer ones (e.g. 1.32) want CUDA 13 and silently fall back to CPU
+onnx==1.23.2  # onnx + onnxconverter-common: the birefnet-general-fp16 cut-out model (fp32 overflows 8 GB)
+onnxconverter-common==1.16.0
