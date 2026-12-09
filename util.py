@@ -54,6 +54,11 @@ def restoreModelFromIt(opt,sess,saver,it):
 # restore model
 def restoreModel(opt,sess,saver):
 	saver.restore(sess,"models_{0}/{1}.ckpt".format(opt.group,opt.load))
+def restorePartial(opt,sess): # restore what the checkpoint has; returns the names it lacks (a new head and its optimizer keep their init)
+	path = "models_{0}/{1}.ckpt".format(opt.group,opt.load)
+	have = { n for n,_ in tf.train.list_variables(path) }
+	tf.train.Saver([v for v in tf.global_variables() if v.op.name in have]).restore(sess,path)
+	return [v.op.name for v in tf.global_variables() if v.op.name not in have]
 # save model
 def saveModel(opt,sess,saver,it):
 	# NaN weights don't show in the loss (NaN points fail the mask test and drop out), so check before saving

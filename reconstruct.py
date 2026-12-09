@@ -4,13 +4,16 @@
 # Pix3D chairs pose-free F@1% 0.420 (rembg only) -> 0.464 (with the box; 0.472 with the GT bbox, 0.503 with the GT mask) for the P4 model;
 # the default is now its --augment retrain: 0.472 with the box, 0.509 with the GT mask
 # the model follows the detected category: chairs -> CHAIR_MODEL (the above), anything else -> MULTI_MODEL (trained on all four;
-#   Pix3D GT mask pose-free F@1% table 0.461, sofa 0.406, wardrobe 0.332, but chair 0.481, hence two models). Old chair-only script: reconstruct_chair.py
+#   pretrain 100k: Pix3D GT mask pose-free F@1% table 0.480, sofa 0.418, wardrobe 0.313, but chair 0.484, hence two models;
+#   real use (this pipeline) table 0.436, sofa 0.400, wardrobe 0.285, test split +0.030/+0.013/+0.019 over the 50k-pretrain model). Old chair-only script: reconstruct_chair.py
 #   the category: SigLIP on the detected object's crop (prepare_boxes.py --photos auto, ~1.4 s/photo): 93% right on 160 Pix3D photos;
 #   chairs 35/40 (the rest -> MULTI_MODEL, a small loss), non-chairs sent to the chair model 1/120; --category=chair forces it
 # output frame: y up, object facing +x, bounding-box diagonal ~1 (no real-world scale, no colour)
 # usage (WSL, ~/pcg activated): python reconstruct.py photo.jpg [more photos] [--outDir=dir] [--maskModel=<rembg model>]
 #   writes <outDir, default the photo's folder>/<name>.ply and <name>_input.png (what the model saw: check the cut-out there)
 #   --mesh: also <name>.obj, a closed surface made from the cloud (mesh.py: density + Taubin smoothing, ~0.3 s)
+#   --dropJump=<share>: drop that share of the points with the largest depth jump to their neighbours (haze between a front and a back
+#     surface; transform.keepByDepthJump). 0.05 on Pix3D test chairs, real use: acc -4.7%, F@1% +0.010, legs +0.011 (all CIs clear of 0)
 #   a photo with a transparent background is used as it is (its alpha is the mask, no rembg, no box)
 #   --boxPython: a python with torch + transformers (the detector; run as a separate process: its cuDNN clashes with TensorFlow's);
 #   --noBox: rembg on the whole photo. If the detector fails or finds nothing, the whole photo is used (with a warning)
@@ -27,8 +30,9 @@ parser.add_argument("--category",default="auto",help="auto: detect which of pick
 parser.add_argument("--boxPython",default="~/depth/bin/python")
 parser.add_argument("--noBox",action="store_true")
 parser.add_argument("--mesh",action="store_true")
+parser.add_argument("--dropJump",type=float,default=0.0)
 recOpt,rest = parser.parse_known_args()
-CHAIR_MODEL,MULTI_MODEL = "resn-128g100k-cd1e7aug-s1-ft_it10000","resn-4cat-cd1e7aug-s1-ft_it10000"
+CHAIR_MODEL,MULTI_MODEL = "resn-128g100k-cd1e7aug-s1-ft_it10000","resn-4cat100k-cd1e7aug-s1-ft_it10000"
 userLoad = any(a.startswith("--load") for a in rest)
 sys.argv[1:] = ["--group=p1","--arch=resnet","--inSize=128x128","--load="+CHAIR_MODEL]+rest # later flags win
 
@@ -96,9 +100,11 @@ with tf.Session(config=tfConfig) as sess:
 		if load!=opt.load or k==0:
 			opt.load = load; util.restoreModel(opt,sess,saver); print("  using",load,flush=True)
 		t1 = time.time()
-		xyz,ml = sess.run([XYZid,ML],feed_dict={ inputImage:crop[None]/255.0 })
+		xyz,ml,xyzRaw,mlRaw = sess.run([XYZid,ML,XYZ,maskLogit],feed_dict={ inputImage:crop[None]/255.0 })
 		t2 = time.time()
-		pts = xyz[0].T[ml[0,0]>0]
+		on = ml[0,0]>0
+		if recOpt.dropJump: on &= transform.keepByDepthJump(xyzRaw[0],mlRaw[0],recOpt.dropJump)
+		pts = xyz[0].T[on]
 		pts = np.stack([pts[:,0],pts[:,2],-pts[:,1]],axis=1) # the evaluation frame (evaluate_metrics.py): y up
 		stem = os.path.join(recOpt.outDir or os.path.dirname(path),os.path.splitext(os.path.basename(path))[0])
 		if recOpt.outDir: os.makedirs(recOpt.outDir,exist_ok=True)

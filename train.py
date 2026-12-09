@@ -45,11 +45,17 @@ with tf.device("/gpu:0"):
 	newDepth,newMaskLogit,collision = transform.render2D(opt,XYZid,ML,renderTrans) # [B,N,H,W,1]
 	# ------ define loss ------
 	loss_depth = graph.masked_l1_loss(newDepth-depthGT,tf.equal(collision,1))/(opt.batchSize*opt.novelN)
-	loss_mask = graph.cross_entropy_loss(newMaskLogit,maskGT)/(opt.batchSize*opt.novelN)
+	if opt.thinW==1: loss_mask = graph.cross_entropy_loss(newMaskLogit,maskGT)/(opt.batchSize*opt.novelN)
+	else: # thin GT parts (gone after a thinK x thinK opening: legs) weigh thinW: the mask drops leg points on photos (P16 diagnosis)
+		m = tf.reshape(maskGT,[-1,opt.H,opt.W,1]); k = [1,opt.thinK,opt.thinK,1]
+		opened = tf.nn.max_pool(1-tf.nn.max_pool(1-m,k,[1,1,1,1],"SAME"),k,[1,1,1,1],"SAME") # erosion, then dilation
+		thin = tf.reshape(m*(1-opened),tf.shape(maskGT))
+		loss_mask = tf.reduce_sum((1+(opt.thinW-1)*thin)*tf.nn.sigmoid_cross_entropy_with_logits(logits=newMaskLogit,labels=maskGT))/(opt.batchSize*opt.novelN)
 	loss = loss_mask+opt.lambdaDepth*loss_depth
 	# 3D Chamfer loss against GT surface points (prepare_points.py): the novel-view losses above never reach points
 	# hidden behind the nearest surface, nor parts where no point lands at all
-	loss_CD = tf.constant(0.0)
+	loss_CD,loss_unc = tf.constant(0.0),tf.constant(0.0)
+	assert opt.lambdaCD>0 or not opt.uncHead,"--uncHead learns from the Chamfer distances (--lambdaCD)"
 	if opt.lambdaCD>0:
 		CD_N = 2048 # points per side; the distance matrix is [B,CD_N,CD_N]
 		pointsGT = tf.placeholder(tf.float32,shape=[opt.batchSize,CD_N,3])
@@ -67,6 +73,9 @@ with tf.device("/gpu:0"):
 		if opt.cdNoMaskGrad: w = tf.stop_gradient(w) # ...which can hide thin parts (legs) instead of moving them onto the surface
 		loss_CD = opt.weightAcc*tf.reduce_mean(tf.reduce_sum(w*distPred,1)/(tf.reduce_sum(w,1)+1e-8))+opt.weightComp*tf.reduce_mean(distGT)
 		loss += opt.lambdaCD*loss_CD
+		if opt.uncHead: # Laplace NLL of each sampled point's distance to the GT surface: exp(head) -> its expected distance (stop-gradient both sides)
+			s = tf.gather(tf.reshape(tf.transpose(tf.get_collection("logDist")[0],[0,3,1,2]),[opt.batchSize,-1]),idx,batch_dims=1) # fuse3D's order
+			loss_unc = tf.reduce_sum(vis*(tf.stop_gradient(distPred)*tf.exp(-s)+s))/tf.reduce_sum(vis)
 	# 8-view consistency (no GT): a point lifted from view v must project inside every other view's mask (silhouette) and not in
 	# front of that view's surface (free space); behind it is fine (occluded). The views disagree today, which fuses into haze.
 	loss_cons = tf.constant(0.0)
@@ -95,6 +104,7 @@ with tf.device("/gpu:0"):
 	# ------ optimizer ------
 	lr_PH = tf.placeholder(tf.float32,shape=[])
 	optim = tf.train.AdamOptimizer(learning_rate=lr_PH).minimize(loss)
+	if opt.uncHead: optim = tf.group(optim,tf.train.AdamOptimizer(opt.lrUnc).minimize(loss_unc,var_list=[v for v in tf.trainable_variables() if "/uncert/" in v.name]))
 	# ------ generate summaries ------
 	summaryImage = [util.imageSummary(opt,"image_RGB",inputImage[:,:,:,:3],opt.inH,opt.inW),
 					util.imageSummary(opt,"image_depth/pred",((1-newDepth)*tf.cast(tf.equal(collision,1), tf.float32))[:,0,:,:,0:1],opt.H,opt.W),
@@ -107,7 +117,8 @@ with tf.device("/gpu:0"):
 				   tf.summary.scalar("loss_mask",loss_mask),
 				   tf.summary.scalar("loss_depth",loss_depth),
 				   tf.summary.scalar("loss_CD",loss_CD),
-				   tf.summary.scalar("loss_cons",loss_cons)]
+				   tf.summary.scalar("loss_cons",loss_cons),
+				   tf.summary.scalar("loss_unc",loss_unc)]
 	summaryLoss = tf.summary.merge(summaryLoss)
 
 # load data
@@ -136,7 +147,9 @@ with tf.Session(config=tfConfig) as sess:
 		util.restoreModelFromIt(opt,sess,saver,opt.fromIt)
 		print(util.toMagenta("resuming from iteration {0}...".format(opt.fromIt)))
 	elif opt.load:
-		util.restoreModel(opt,sess,saver)
+		missing = util.restorePartial(opt,sess)
+		assert all("uncert" in n or "_power" in n for n in missing),("not in the checkpoint: ",missing) # only a new head (and Adam's step counters)
+		if missing: print(util.toMagenta("new, not in {0}: {1} variables".format(opt.load,len(missing))))
 		print(util.toMagenta("loading pretrained ({0}) to fine-tune...".format(opt.load)))
 		summaryWriter.add_graph(sess.graph)
 	print(util.toMagenta("start training..."))
@@ -169,10 +182,10 @@ with tf.Session(config=tfConfig) as sess:
 				err = np.abs(own-ref).max((0,1)); assert err[0]<0.05 and err[1]<0.05 and err[2]<2e-3,err # pixels (float32 at ~128), depth
 				print(util.toMagenta("consistency self-check passed: loss_cons {0:.4f}, x lambda = {1:.1f} of total {2:.1f}".format(lcs,opt.lambdaCons*lcs,l0)))
 			# run one step
-			runList = [optim,loss,loss_depth,loss_mask,loss_CD,loss_cons]
-			_,l,ld,lm,lc,lco = sess.run(runList,feed_dict=batch)
+			runList = [optim,loss,loss_depth,loss_mask,loss_CD,loss_cons,loss_unc]
+			_,l,ld,lm,lc,lco,lu = sess.run(runList,feed_dict=batch)
 			if (i+1)%20==0:
-				print(("it. {0}/{1}, lr={2}, loss={4} ({5},{6}), time={3}"+(", CD={0:.4f}".format(lc) if opt.lambdaCD>0 else "")+(", cons={0:.4f}".format(lco) if opt.lambdaCons>0 else ""))
+				print(("it. {0}/{1}, lr={2}, loss={4} ({5},{6}), time={3}"+(", CD={0:.4f}".format(lc) if opt.lambdaCD>0 else "")+(", cons={0:.4f}".format(lco) if opt.lambdaCons>0 else "")+(", unc={0:.3f}".format(lu) if opt.uncHead else ""))
 					.format(util.toCyan("{0}".format(i+1)),
 							opt.toIt,
 							util.toYellow("{0:.0e}".format(lr)),

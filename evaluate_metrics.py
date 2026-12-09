@@ -18,6 +18,7 @@ parser.add_argument("--pix3dCategory",default="chair",help="with --pix3d: data/p
 parser.add_argument("--savePred",action="store_true",help="with --pix3d: also save each predicted cloud (up to 20K points) for score_aligned.py")
 parser.add_argument("--masks",default="",help="with --pix3d: photos cut out by automatic masks, i.e. data/pix3d_chair/inputRGB128-<rembg model>.npy from prepare_pix3d.py; results are named <load>-<rembg model>")
 parser.add_argument("--filter",default="",help="drop floaters before scoring: sor:<std ratio> (statistical outlier removal) views:<allowed violations>[:<depth tolerance>] (multi-view consistency), mesh:<Taubin iterations> (mesh.py surface, 50K points sampled on it) or ml:<t> (mask logit > t instead of > 0); results are named <load>-sor2, <load>-views3t0.04, <load>-ml1 etc.")
+parser.add_argument("--inputSet",default="",help="ShapeNet only: inputs from data/<cat>_inputRGB128<this> (wide: render_inputs.py, elevation -5..50); results are named <load>-<this>")
 evalOpt,sys.argv[1:] = parser.parse_known_args()
 
 import tensorflow.compat.v1 as tf
@@ -32,10 +33,11 @@ LEG_H,LEG_TAU = 0.35,0.02 # "legs": recall within 2% of the GT points in the bot
 SAMPLE_N = 20000 # query points per direction; trees keep ALL points (sampling a tree's points biases distances up)
 rng = np.random.default_rng(0)
 FILTER,*PARAMS = evalOpt.filter.split(":") if evalOpt.filter else [""]
-assert (FILTER,len(PARAMS)) in [("",0),("sor",1),("views",1),("views",2),("mesh",1),("ml",1)],"--filter is sor:<ratio>, views:<allowed>[:<tolerance>], mesh:<smoothing iterations> or ml:<mask logit threshold>"
+assert (FILTER,len(PARAMS)) in [("",0),("sor",1),("views",1),("views",2),("mesh",1),("ml",1),("unc",1),("jump",1)],"--filter is sor:<ratio>, views:<allowed>[:<tolerance>], mesh:<smoothing iterations>, ml:<mask logit threshold>, unc:<max expected distance> or jump:<share dropped>"
+assert FILTER!="unc" or opt.uncHead,"--filter=unc needs a model trained with --uncHead (and --uncHead here)"
 PARAMS = [float(p) for p in PARAMS]
 assert evalOpt.pix3d or not evalOpt.masks,"--masks is for Pix3D only"
-name = opt.load+("-"+FILTER+"t".join("{0:g}".format(p) for p in PARAMS) if FILTER else "")+("-"+evalOpt.masks if evalOpt.masks else "")+("-"+opt.category.replace(",","+") if opt.category!="03001627" and not evalOpt.pix3d else "") # what the results are saved as (other ShapeNet categories: <load>-<synset>)
+name = opt.load+("-"+FILTER+"t".join("{0:g}".format(p) for p in PARAMS) if FILTER else "")+("-"+evalOpt.masks if evalOpt.masks else "")+("-"+evalOpt.inputSet if evalOpt.inputSet else "")+("-"+opt.category.replace(",","+") if opt.category!="03001627" and not evalOpt.pix3d else "") # what the results are saved as (other ShapeNet categories: <load>-<synset>)
 
 # build graph (same as evaluate.py)
 with tf.device("/gpu:0"):
@@ -48,6 +50,7 @@ with tf.device("/gpu:0"):
 	XYZ,maskLogit = decoder(opt,latent) # [B,H,W,3V],[B,H,W,V]
 	fuseTrans = tf.nn.l2_normalize(opt.fuseTrans,axis=1)
 	XYZid,ML = transform.fuse3D(opt,XYZ,maskLogit,fuseTrans) # [B,3,VHW],[B,1,VHW]
+	logDist = tf.reshape(tf.transpose(tf.get_collection("logDist")[0],[0,3,1,2]),[opt.batchSize,-1]) if opt.uncHead else tf.zeros([opt.batchSize,1]) # [B,VHW], fuse3D's order
 	RtHomView = transform.transParamsToHomMatrix(fuseTrans,np.tile([0,0,-opt.renderDepth],[opt.outViewN,1]).astype(np.float32)) # [V,4,4], as in fuse3D
 
 def sample(V):
@@ -113,7 +116,7 @@ def batches(): # yields 24 input images and [(row,column,GT key)] for the real o
 			yield images,[(s+a,0,photos[r]["model"]) for a,r in enumerate(idx)]
 	else:
 		for m,CAD in enumerate(CADs):
-			yield data.loadInput(opt,"data/{0}_input{1}/"+CAD+".npy"),[(m,a,CAD) for a in range(opt.inputViewN)]
+			yield data.loadInput(opt,"data/{0}_input{1}"+evalOpt.inputSet+"/"+CAD+".npy"),[(m,a,CAD) for a in range(opt.inputViewN)]
 
 gtCache = {}
 def groundTruth(key): # (KD-tree over all GT points, sampled GT query points), kept for the latest key only
@@ -135,7 +138,7 @@ with tf.Session(config=tfConfig) as sess:
 	toPixel = opt.Khom2Dto3D@sess.run(RtHomView) # [V,4,4]: fused point -> (X,Y,depth) of each view, the inverse of fuse3D
 	print(util.toMagenta("loaded {0}, evaluating {1} {2} x {3} views...".format(opt.load,len(CADs),"Pix3D photos" if evalOpt.pix3d else "chairs",viewN)))
 	for b,(images,jobs) in enumerate(batches()):
-		xyz,ml,xyzRaw,mlRaw = sess.run([XYZid,ML,XYZ,maskLogit],feed_dict={ inputImage:images })
+		xyz,ml,xyzRaw,mlRaw,ld = sess.run([XYZid,ML,XYZ,maskLogit,logDist],feed_dict={ inputImage:images })
 		HW,V = opt.outH*opt.outW,opt.outViewN
 		src = np.arange(V*HW)//HW # fused points are ordered view by view
 		if b==0: # self-check of toPixel: every point projected into its own view lands on the X,Y,depth that view predicted
@@ -145,6 +148,8 @@ with tf.Session(config=tfConfig) as sess:
 		for a,(m,v,key) in enumerate(jobs):
 			treeGT,VgtQuery = groundTruth(key)
 			on = ml[a,0]>(PARAMS[0] if FILTER=="ml" else 0) # ml:<t> keeps only points the mask is more confident about
+			if FILTER=="jump": on &= transform.keepByDepthJump(xyzRaw[a],mlRaw[a],PARAMS[0]) # jump:<share> drops that share of the points by depth jump
+			if FILTER=="unc": on &= ld[a]<np.log(PARAMS[0]) # unc:<d> drops points the head expects farther than d from the surface (object units)
 			pred = xyz[a].T[on] # [N,3]
 			if FILTER=="sor": pred = pred[keepSOR(pred,PARAMS[0])]
 			if FILTER=="views": pred = pred[keepViews(pred,src[on],xyzRaw[a],mlRaw[a],PARAMS[0])]

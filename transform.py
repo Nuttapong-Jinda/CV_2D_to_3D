@@ -130,3 +130,22 @@ def get3DhomCoord2(XYZ,opt):
 		ones = tf.ones([opt.batchSize,1,opt.outViewN*opt.outH*opt.outW])
 		XYZhom = tf.concat([XYZ,ones],axis=1)
 	return XYZhom # [B,4,VHW]
+
+# numpy, on one image's raw decoder output: the most suspicious points of a fused cloud, by depth jump to their neighbours
+def keepByDepthJump(xyzRaw,mlRaw,drop): # [H,W,3V],[H,W,V] -> [VHW] bool in fuse3D's order: visible points minus the drop share with
+	# the largest depth difference to any of their 8 foreground neighbours (a point between a front and a back surface, i.e. haze).
+	# Pix3D dev, P7, drop 5%: acc -6%, legs -0.009; larger shares and other cues (mask, views, a learned head) cost the thin legs more
+	V = mlRaw.shape[-1]
+	Z,fg = np.transpose(xyzRaw[...,2*V:],[2,0,1]),np.transpose(mlRaw,[2,0,1])>0 # [V,H,W]
+	H,W = Z.shape[1:]
+	Zp,Fp = np.pad(Z,((0,0),(1,1),(1,1))),np.pad(fg,((0,0),(1,1),(1,1)))
+	jump = np.zeros_like(Z)
+	for dy in (-1,0,1):
+		for dx in (-1,0,1):
+			if dy or dx:
+				n = (slice(None),slice(1+dy,1+dy+H),slice(1+dx,1+dx+W))
+				jump = np.maximum(jump,np.where(Fp[n],np.abs(Z-Zp[n]),0))
+	vis = fg.reshape(-1); j = jump.reshape(-1)
+	order = np.flatnonzero(vis)[np.argsort(-j[vis],kind="stable")] # most suspicious first
+	keep = vis.copy(); keep[order[:int(drop*len(order))]] = False
+	return keep

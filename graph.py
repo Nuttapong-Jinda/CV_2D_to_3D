@@ -149,6 +149,14 @@ def decoder_resnet(opt,latent):
 		with tf.variable_scope("deconv4"): feat = deconv2Layer(opt,feat,64) # 64x64
 		with tf.variable_scope("resblock5"): feat = residualBlock(opt,feat)
 		with tf.variable_scope("deconv5"): feat = deconv2Layer(opt,feat,32) # 128x128
+		if getattr(opt,"uncHead",False): # log of each pixel's expected 3D distance to the GT surface (train.py); its input is cut off from
+			with tf.variable_scope("uncert"): # the gradient, so learning it never changes the cloud. Read it with tf.get_collection("logDist")
+				h = tf.stop_gradient(feat)
+				h = h/(tf.reduce_mean(tf.abs(h),axis=[1,2,3],keepdims=True)+1e-6) # the features run large (head output was e^-258..e^152 at init)
+				with tf.variable_scope("conv1"): w,b = createVariable(opt,[3,3,int(h.shape[-1]),32]); h = tf.nn.relu(tf.nn.conv2d(h,w,[1,1,1,1],"SAME")+b)
+				with tf.variable_scope("conv2"): w,b = createVariable(opt,[1,1,32,opt.outViewN]); raw = tf.nn.conv2d(h,w,[1,1,1,1],"SAME")+b
+				logDist = np.log(0.02)+4*tf.tanh(raw/4) # expected distance kept within 0.02 x e^+-4 = 0.0004..1.1 (exp never overflows)
+			tf.add_to_collection("logDist",logDist) # [B,H,W,V]
 		with tf.variable_scope("pixelconv"): feat = pixelconv2Layer(opt,feat,opt.outViewN*4) # 128x128
 		XYZ,maskLogit = tf.split(feat,[opt.outViewN*3,opt.outViewN],axis=3) # [B,H,W,3V],[B,H,W,V]
 	return XYZ,maskLogit # [B,H,W,3V],[B,H,W,V]

@@ -27,6 +27,7 @@ class Loader():
 		self.loadPoints = loadNovel and getattr(opt,"lambdaCD",0)>0 # GT surface points for the Chamfer loss
 		self.pointRng = np.random.RandomState(None if seed is None else seed+[2]) # own RNG: batches stay the same as with lambdaCD=0
 		self.augRng = np.random.RandomState(None if seed is None else seed+[3]) # --augment, same reason
+		self.wideRng = np.random.RandomState(None if seed is None else seed+[4]) # --inputWide, same reason
 	def loadChunk(self,opt,loadRange=None):
 		data = {}
 		if loadRange is not None: idx = np.arange(loadRange[0],loadRange[1])
@@ -46,6 +47,9 @@ class Loader():
 		for c in range(chunkSize):
 			CAD,cat = self.CADs[idx[c]],self.cats[idx[c]]
 			data["image_in"][c] = loadInput(opt,"data/{0}_input{1}/"+CAD+".npy",cat)
+			if getattr(opt,"inputWide",False): # 24 of the 48 views of both sets: R2N2 (elevation 25-30) and render_inputs.py (-5..50, perspective)
+				both = np.concatenate([data["image_in"][c],loadInput(opt,"data/{0}_input{1}wide/"+CAD+".npy",cat)])
+				data["image_in"][c] = both[self.wideRng.choice(48,24,replace=False)]
 			if self.loadNovel:
 				rawData = scipy.io.loadmat("data/{0}_depth/{1}.mat".format(cat,CAD))
 				depth = rawData["Z"]
@@ -81,22 +85,41 @@ class Loader():
 # pathFormat has {0} = category and {1} = RGB / DM, e.g. "data/{0}_input{1}/<CAD>.npy"
 # 64 px RGB is the authors' renders (inputRGB); other sizes come from prepare_r2n2.py / prepare_pix3d.py (e.g. inputRGB128)
 def loadInput(opt,pathFormat,category=None):
-	size = "" if opt.inH==64 else str(opt.inH)
+	halve = opt.inH==64 and getattr(opt,"halve128",False)
+	size = "128" if halve else "" if opt.inH==64 else str(opt.inH)
 	assert not (opt.inputDepth and size),"depth channels exist for 64 px inputs only"
 	category = category or opt.category
 	rgb = np.load(pathFormat.format(category,"RGB"+size))/255.0
+	if halve: rgb = rgb.reshape(*rgb.shape[:-3],64,2,64,2,3).mean(axis=(-4,-2)) # 2x2 mean: the gray background stays exact
 	return np.concatenate([rgb,np.load(pathFormat.format(category,"DM"))/255.0],axis=-1) if opt.inputDepth else rgb
 
 # --augment: make the clean renders look more like cut-out photos, without moving the chair (the GT stays valid)
 # the background is the gray 127.5 of prepare_pix3d.CROP[128] in both renders and photos, so only the chair's look changes:
 # colour/brightness/contrast/saturation/gamma, blur (photos are downscaled, renders are 137 px), sensor noise, and a
 # 1-px eroded cut-out edge (rembg tends to shave thin legs). images [B,H,W,3] in [0,1]
+# --augmentStyle=p: with probability p a photo look the renders never have (Pix3D's worst cases, P18): a line drawing,
+# grayscale, washed out (white on white) or a strong light gradient, then the usual jitter
+# shortcut: no glass/wire look (needs real transparency), add one if those tables stay the worst
 BG = 127.5/255
-def augment(images,rng):
+def style(img,obj,rng):
+	x,kind = img[obj],rng.randint(4)
+	if kind==0: # line drawing: white paper, black outline and the strongest shading edges
+		lum = img.mean(axis=-1); g = np.hypot(scipy.ndimage.sobel(lum,0),scipy.ndimage.sobel(lum,1))
+		edge = (g>np.quantile(g[obj],rng.uniform(0.8,0.92)))|~scipy.ndimage.binary_erosion(obj)
+		x = np.where(edge[obj][:,None],rng.uniform(0,0.3),rng.uniform(0.85,1.0))*np.ones_like(x)
+	elif kind==1: x = x.mean(axis=1,keepdims=True)*np.ones_like(x) # grayscale
+	elif kind==2: x = 1-(1-x)*rng.uniform(0.15,0.4) # washed out
+	else: # light from one side
+		v,u = np.nonzero(obj); a = rng.uniform(0,2*np.pi); t = u*np.cos(a)+v*np.sin(a); t = (t-t.min())/(np.ptp(t)+1e-6)
+		x = x*(rng.uniform(0.3,0.7)+rng.uniform(0.3,0.6)*t)[:,None]
+	img[obj] = np.clip(x,0,1)
+
+def augment(images,rng,styleP=0.0):
 	out = images.copy()
 	for img in out:
 		obj = (np.abs(img-BG)>2.5/255).any(axis=-1) # chair pixels (the gray background is exact in the renders)
 		if not obj.any(): continue
+		if styleP and rng.rand()<styleP: style(img,obj,rng) # no rng draw when off: old runs stay reproducible
 		x = img[obj]
 		mean = x.mean(axis=0)
 		x = mean+(x-mean)*rng.uniform(0.6,1.4) # contrast
@@ -118,7 +141,7 @@ def makeBatch(opt,dataloader,PH):
 	angleIdx = rng.randint(24,size=[opt.batchSize])
 	sampleIdx = rng.randint(opt.sampleN,size=[opt.batchSize,opt.novelN])
 	batch = {
-		inputImage: augment(data["image_in"][modelIdx,angleIdx],dataloader.augRng) if getattr(opt,"augment",False) else data["image_in"][modelIdx,angleIdx],
+		inputImage: augment(data["image_in"][modelIdx,angleIdx],dataloader.augRng,getattr(opt,"augmentStyle",0.0)) if getattr(opt,"augment",False) else data["image_in"][modelIdx,angleIdx],
 		targetTrans: data["trans"][modelIdxTile,sampleIdx],
 		depthGT: np.expand_dims(data["depth"][modelIdxTile,sampleIdx],axis=-1),
 		maskGT: np.expand_dims(data["mask"][modelIdxTile,sampleIdx],axis=-1)

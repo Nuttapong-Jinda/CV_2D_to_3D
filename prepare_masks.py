@@ -2,7 +2,7 @@
 # the mask model is chosen on Pix3D photos of other furniture (tables, desks, sofas), so the chair test set is not used to pick it
 # writes data/pix3d_masks/<rembg model>/<category>/<photo>.png (8-bit soft mask) for the chosen photos
 # usage: python prepare_masks.py data/pix3d_download <rembg model> select   (300 non-chair photos: pick the model)
-#        python prepare_masks.py data/pix3d_download <rembg model> chair    (the 2,894 test chairs, for prepare_pix3d.py / eval_triposr.py)
+#        python prepare_masks.py data/pix3d_download <rembg model> chair    (the 2,894 test chairs, for prepare_pix3d.py / eval_triposr.py; or table, sofa, wardrobe)
 #        ... --boxes=data/pix3d_boxes/<detector>_<photos>.json: keep only the part of the cut-out inside the box pick_box.py chooses (busy photos)
 #            (reuses data/pix3d_masks/<rembg model>/ when made); [--crop=0.1]: instead run rembg on the box grown by 10% only (no better on select)
 import numpy as np,json,os,sys,io,time,zipfile
@@ -16,7 +16,7 @@ pad = float(opts.get("crop",pick_box.RULE["pad"]))
 out = "data/pix3d_masks/"+model+("-"+os.path.basename(opts["boxes"]).split("_")[0] if "boxes" in opts else "")+("-crop"+opts["crop"] if "crop" in opts else "")
 boxes = { r["img"]:r for r in json.load(open(opts["boxes"])) } if "boxes" in opts else None
 entries = [e for e in json.load(open(os.path.join(src,"pix3d.json"))) if not (e["truncated"] or e["occluded"] or e["slightly_occluded"])]
-if which=="chair": entries = sorted((e for e in entries if e["category"]=="chair"),key=lambda e: (e["model"],e["img"])) # = prepare_pix3d.py
+if which!="select": entries = sorted((e for e in entries if e["category"]==which),key=lambda e: (e["model"],e["img"])) # = prepare_pix3d.py
 else: entries = [x for c in ["table","desk","sofa"] for x in (lambda l: l[::len(l)//100][:100])(sorted((e for e in entries if e["category"]==c),key=lambda e: e["img"]))]
 archive = zipfile.ZipFile(os.path.join(src,"pix3d.zip")) # only the chairs are unpacked
 
@@ -37,7 +37,8 @@ for k,e in enumerate(entries):
 	if mask is None:
 		img = openImage(e["img"]).convert("RGB")
 		t = time.time()
-		box = boxes and pick_box.pick(boxes[e["img"]]["boxes"],img.size,e["category"])
+		r = boxes and boxes[e["img"]] # rows from prepare_boxes.py --auto carry SigLIP's category: the box is chosen as reconstruct.py does
+		box = r and (pick_box.pickAny(r["boxes"],img.size)[0] if "category" in r else pick_box.pick(r["boxes"],img.size,e["category"]))
 		whole = path.replace(out,"data/pix3d_masks/"+model,1)
 		b = box and pick_box.padBox(box,img.size,pad)
 		if box and "crop" in opts: mask = Image.new("L",img.size,0); mask.paste(remove(img.crop(b),session=session,only_mask=True),b[:2])

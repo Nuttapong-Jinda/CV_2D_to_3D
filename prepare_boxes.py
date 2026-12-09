@@ -15,14 +15,17 @@ import pick_box
 if sys.argv[1]=="--photos": # the detector run-automask-dev.sh picked
 	src,det,(category,path),archive = "","gdino",sys.argv[2:4],None
 	entries = [dict(img=p,category=category) for p in sys.argv[4:]]
-else:
-	src,det,which = sys.argv[1:4]
+else: # which: select, or a Pix3D category (chair, table, sofa, wardrobe); --auto: category unknown, as reconstruct.py (gdino-auto_<which>.json)
+	args = [a for a in sys.argv[1:] if not a.startswith("--")]
+	src,det,which = args[:3]
+	auto = "--auto" in sys.argv
 	entries = [e for e in json.load(open(os.path.join(src,"pix3d.json"))) if not (e["truncated"] or e["occluded"] or e["slightly_occluded"])]
-	if which=="chair": entries = sorted((e for e in entries if e["category"]=="chair"),key=lambda e: (e["model"],e["img"])) # = prepare_pix3d.py
+	if which!="select": entries = sorted((e for e in entries if e["category"]==which),key=lambda e: (e["model"],e["img"])) # = prepare_pix3d.py
 	else: entries = [x for c in ["table","desk","sofa"] for x in (lambda l: l[::len(l)//100][:100])(sorted((e for e in entries if e["category"]==c),key=lambda e: e["img"]))] # = prepare_masks.py
-	if len(sys.argv)>4: entries = entries[:int(sys.argv[4])]
+	if auto: entries = [dict(e,category="auto") for e in entries]
+	if len(args)>3: entries = entries[:int(args[3])]
 	archive = zipfile.ZipFile(os.path.join(src,"pix3d.zip")) # only the chairs are unpacked
-	path = "data/pix3d_boxes/{0}_{1}{2}.json".format(det,which,"" if len(sys.argv)<=4 else "_"+sys.argv[4])
+	path = "data/pix3d_boxes/{0}{1}_{2}{3}.json".format(det,"-auto" if auto else "",which,"" if len(args)<=3 else "_"+args[3])
 device = "cuda" if torch.cuda.is_available() else "cpu"
 THRESHOLD = 0.05
 AUTO = pick_box.CATEGORIES
